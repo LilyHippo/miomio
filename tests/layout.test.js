@@ -1,6 +1,7 @@
 const test=require('node:test')
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
+const path=require('node:path')
 const vm=require('node:vm')
 const levels=require('../levels')
 const ctx=vm.createContext({})
@@ -124,10 +125,44 @@ test('十二款猫咪和礼盒各有独立图案，统一使用浅白底',()=>{
  assert.ok(rgb.every(v=>v>=240))
 })
 
-test('浅白新版卡面在棋盘和暂存区使用同一份本地素材',()=>{
- for(const [id,file] of [[1,'duo-white.png'],[6,'tabby-white.png'],[10,'duo-white.png'],[0,'cats-white.png']]){
+test('浅白新版卡面在棋盘和暂存区使用同一份压缩本地素材',()=>{
+ for(const [id,file] of [[1,'duo-white.jpg'],[6,'tabby-white.jpg'],[10,'duo-white.jpg'],[0,'cats-white.jpg']]){
   assert.ok(ctx.art(id).includes('assets/'+file))
   assert.ok(fs.statSync(__dirname+'/../assets/'+file).size>0)
   assert.ok(ctx.renderBoard([[id]],2).includes(ctx.art(id)))
  }
+})
+
+test('运行资源全部使用本地相对路径、文件存在且单文件低于1MB',()=>{
+ const root=path.resolve(__dirname,'..')
+ const read=file=>fs.readFileSync(path.join(root,file),'utf8')
+ const html=read('index.html'),css=read('styles.css'),artSource=read('art.js'),appSource=read('app.js')
+ const refs=new Set()
+ for(const source of [html,css,artSource,appSource]){
+  for(const match of source.matchAll(/(?:\.\/)?assets\/[A-Za-z0-9._/-]+/g))refs.add(match[0].replace(/^\.\//,''))
+ }
+ assert.deepEqual([...refs].sort(),['assets/cats-white.jpg','assets/duo-white.jpg','assets/meadow.jpg','assets/tabby-white.jpg'])
+ let total=0
+ for(const ref of refs){
+  const file=path.join(root,ref)
+  assert.ok(fs.existsSync(file),ref+' 不存在或大小写不一致')
+  const size=fs.statSync(file).size
+  assert.ok(size>0,ref+' 为空文件')
+  assert.ok(size<1024*1024,ref+' 超过 1MB')
+  total+=size
+ }
+ assert.ok(total<1.5*1024*1024,'首屏运行图片总计应低于 1.5MB')
+ for(const match of html.matchAll(/(?:src|href)="([^"]+)"/g)){
+  assert.doesNotMatch(match[1],/^(?:\/|[a-z]+:)/i)
+  assert.ok(fs.existsSync(path.join(root,match[1])),match[1]+' 不存在')
+ }
+ for(const match of css.matchAll(/url\(([^)]+)\)/g)){
+  const ref=match[1].trim().replace(/^['"]|['"]$/g,'')
+  if(ref.startsWith('data:'))continue
+  assert.doesNotMatch(ref,/^(?:\/|[a-z]+:)/i)
+  assert.ok(fs.existsSync(path.join(root,ref)),ref+' 不存在')
+ }
+ assert.doesNotMatch([html,css,artSource,appSource].join('\n'),/file:\/\/|\/Users\/|url\(['"]?\/assets\//)
+ assert.doesNotMatch(css,/background(?:-attachment)?:[^;}]*\bfixed\b/,'移动端背景不应使用 fixed 重绘')
+ assert.doesNotMatch(appSource,/structuredClone\s*\(/,'旧版手机浏览器不支持 structuredClone')
 })

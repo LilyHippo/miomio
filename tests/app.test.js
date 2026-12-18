@@ -338,3 +338,47 @@ test('第三关道具按三消移除整组，扩格会增加暂存容量',()=>{
  if(s.cap!==8||s.p[0]!==0)throw Error('扩格没有增加暂存容量')
  `,ctx)
 })
+
+test('手机端首次触摸解锁音频，点击、消除与失败音效均可合成',()=>{
+ const listeners={},sources=[],oscillators=[],gains=[],contexts=[]
+ let destination,resumeCalls=0
+ const param=()=>({value:0,setValueAtTime(){},exponentialRampToValueAtTime(){},linearRampToValueAtTime(){}})
+ const node=(extra={})=>({...extra,connect(target){this.target=target;return target}})
+ function gainNode(){
+  const gain=node({gain:param()})
+  gains.push(gain)
+  return gain
+ }
+ function FakeAudioContext(){
+  this.state='suspended';this.currentTime=0;this.sampleRate=44100
+  this.destination=destination=node()
+  this.resume=()=>{resumeCalls++;this.state='running';return Promise.resolve()}
+  this.createGain=gainNode
+  this.createOscillator=()=>{const osc=node({type:'',frequency:param(),start(){},stop(){}});oscillators.push(osc);return osc}
+  this.createBiquadFilter=()=>node({type:'',frequency:param(),Q:{value:0}})
+  this.createBuffer=(channels,length,sampleRate)=>({channels,length,sampleRate,getChannelData:()=>new Float32Array(length)})
+  this.createBufferSource=()=>{const src=node({buffer:null,start(){},stop(){}});sources.push(src);return src}
+  contexts.push(this)
+ }
+ const document={hidden:false,addEventListener(type,fn){listeners[type]=fn}}
+ const stubs=Object.fromEntries('board rack meter percent count items pop nav'.split(' ').map(k=>[k,{}]))
+ const ctx=vm.createContext({console,document,setTimeout,clearTimeout,AudioContext:FakeAudioContext,...stubs})
+ for(const name of ['levels','art','layout','game-engine','app'])vm.runInContext(fs.readFileSync(__dirname+'/../'+name+'.js','utf8'),ctx)
+ for(const type of ['pointerdown','touchstart','touchend','click','keydown'])assert.equal(typeof listeners[type],'function',type+' 应负责解锁音频')
+ assert.equal(contexts.length,0,'未交互前不应创建音频上下文')
+ listeners.pointerdown()
+ const audio=contexts[0]
+ assert.ok(audio)
+ assert.equal(resumeCalls,1,'首次触摸应恢复挂起的音频上下文')
+ assert.equal(sources.length,1,'首次触摸应播放一帧静音缓冲解锁移动端音频')
+ assert.equal(sources[0].buffer.length,1)
+ assert.equal(gains.find(g=>g.gain.value===0).target,destination)
+ listeners.touchstart()
+ assert.equal(sources.length,1,'重复触摸不应重复播放解锁缓冲')
+ vm.runInContext(`playSfx('tap');playSfx('pop');playSfx('aoh')`,ctx)
+ assert.equal(oscillators.length,11,'点击2、泡泡3、啊哦6个振荡器')
+ assert.equal(sources.length,2,'泡泡声应追加一段噪声缓冲')
+ audio.state='interrupted'
+ listeners.visibilitychange()
+ assert.equal(resumeCalls,2,'页面从后台回来后应恢复被系统打断的音频')
+})

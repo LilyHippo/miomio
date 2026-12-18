@@ -1,6 +1,6 @@
 let guided=false,guide,animating=false,runId=0
 let s,L,total,used=false,free=false,unlocked=false,selected=null,moving=false,drag
-let soundContext=null,soundBus=null,soundNoise=null
+let soundContext=null,soundBus=null,soundNoise=null,audioPrimed=false
 
 function getSound(){
  if(soundContext)return soundContext
@@ -16,8 +16,27 @@ function getSound(){
  return soundContext
 }
 function wakeSound(ctx){
- if(ctx.state!=='suspended')return
+ if(!ctx||ctx.state==='running')return
  try{const p=ctx.resume();if(p?.catch)p.catch(()=>{})}catch{}
+}
+function primeAudio(){
+ const ctx=getSound()
+ if(!ctx)return null
+ wakeSound(ctx)
+ if(!audioPrimed){
+  audioPrimed=true
+  try{
+   const src=ctx.createBufferSource(),silent=ctx.createGain()
+   src.buffer=ctx.createBuffer(1,1,ctx.sampleRate||44100)
+   silent.gain.value=0
+   src.connect(silent);silent.connect(ctx.destination);src.start(0)
+  }catch{audioPrimed=false}
+ }
+ return ctx
+}
+if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+ for(const type of ['pointerdown','touchstart','touchend','click','keydown'])document.addEventListener(type,primeAudio,{capture:true,passive:true})
+ document.addEventListener('visibilitychange',()=>{if(soundContext&&!document.hidden)wakeSound(soundContext)})
 }
 function soundChirp(ctx,type,from,to,when,dur,level,attack=.004,hold=0){
  const osc=ctx.createOscillator(),amp=ctx.createGain()
@@ -99,21 +118,21 @@ function playAohSound(ctx,t){
  playVoiceSyllable(ctx,t+.325,.43,'o',545,570,365,.23)
 }
 function playSfx(kind,delay=0){
- const ctx=getSound()
+ const ctx=primeAudio()
  if(!ctx)return
- wakeSound(ctx)
  const t=ctx.currentTime+.005+Math.max(0,delay)
  if(kind==='tap')playTapSound(ctx,t)
  else if(kind==='pop')playPopSound(ctx,t)
  else if(kind==='aoh')playAohSound(ctx,t)
 }
 
+function copyBoard(board){return board.map(pile=>pile.slice())}
 function start(n=0){
  if(!free)unlocked=false
  L=n;guided=false;animating=false;runId++
  clearGuide()
  if(typeof document.querySelectorAll==='function')document.querySelectorAll('.fly-card,.shard,.burst-ring,.tap-hand').forEach(el=>el.remove())
- const b=structuredClone(levels[n][0])
+ const b=copyBoard(levels[n][0])
  total=b.flat().length
  // Shuffle animal artwork without changing the carefully dealt pile layout.
  const key=Array.from({length:12},(_,i)=>i)
@@ -201,7 +220,9 @@ function archiveLayout(rects,count,cap,matches){
 }
 function timing(){
  const reduce=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches
- return reduce?{fly:110,shift:110,hold:35,snap:60,shatter:130,settle:130,shards:5}:{fly:270,shift:270,hold:95,snap:140,shatter:380,settle:300,shards:14}
+ if(reduce)return {fly:110,shift:110,hold:35,snap:60,shatter:130,settle:130,shards:5}
+ const compact=typeof matchMedia==='function'&&matchMedia('(max-width: 640px)').matches
+ return compact?{fly:220,shift:220,hold:70,snap:110,shatter:280,settle:240,shards:8}:{fly:270,shift:270,hold:95,snap:140,shatter:380,settle:300,shards:14}
 }
 function wait(ms){return new Promise(resolve=>setTimeout(resolve,ms))}
 function play(el,frames,opts){
@@ -469,7 +490,7 @@ function clickCard(el){
 document.onpointerdown=e=>{
  let el=e.target.closest('.top,.slot')
  if(!el||el.classList?.contains('under')||drag||pop.open||e.button!==0||animating)return
- clearGuide();e.preventDefault();el.setPointerCapture(e.pointerId)
+ clearGuide();e.preventDefault();try{el.setPointerCapture?.(e.pointerId)}catch{}
  drag={el,x:e.clientX,y:e.clientY,id:e.pointerId}
 }
 document.onpointermove=e=>{
@@ -511,8 +532,20 @@ function use(i){
 }
 function show(title,msg,...choices){
 pop.innerHTML='<h2>'+title+'</h2><p>'+msg+'</p>'
-for(let [label,fn] of choices){let b=document.createElement('button');b.textContent=label;b.onclick=()=>{pop.close();fn?.()};pop.append(b)}
-pop.showModal()
+for(let [label,fn] of choices){let b=document.createElement('button');b.textContent=label;b.onclick=()=>{closeDialog();fn?.()};pop.append(b)}
+openDialog()
+}
+function openDialog(){
+ if(typeof pop.showModal==='function'){
+  if(pop.open)pop.close?.()
+  pop.showModal()
+  return
+ }
+ pop.setAttribute?.('open','');pop.classList?.add('fallback');pop.open=true
+}
+function closeDialog(){
+ if(typeof pop.close==='function'){pop.close();return}
+ pop.removeAttribute?.('open');pop.classList?.remove('fallback');pop.open=false
 }
 pop.oncancel=e=>e.preventDefault()
 function reset(){free=false;used=false;start()}
@@ -524,12 +557,12 @@ function solvableBoard(b,cap,level){
 function restoreRackToOrigins(b,cards,origins){
  if(!Array.isArray(origins)||origins.length!==cards.length)return null
  if(origins.some(i=>!Number.isInteger(i)||i<0||i>=b.length))return null
- const next=structuredClone(b)
+ const next=copyBoard(b)
  for(let j=cards.length-1;j>=0;j--)next[origins[j]].unshift(cards[j])
  return next
 }
 function scatterRackCards(b,cards,spread){
- const next=structuredClone(b)
+ const next=copyBoard(b)
  if(!next.length)return {board:next,placed:[]}
  const order=cards.map((_,i)=>i)
  for(let i=order.length-1;i;i--){const j=Math.floor(Math.random()*(i+1));[order[i],order[j]]=[order[j],order[i]]}
@@ -558,7 +591,7 @@ function regroupRemaining(b,cards){
  return next
 }
 function revive(){
- const cards=s.r.slice(),board=structuredClone(s.b),cap=s.cap,level=s.level
+ const cards=s.r.slice(),board=copyBoard(s.b),cap=s.cap,level=s.level
  const exposed=(b,piles)=>{
   const shown=new Set(visiblePiles(b,level))
   return [...new Set(piles)].every(i=>shown.has(i))
